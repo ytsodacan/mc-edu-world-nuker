@@ -87,3 +87,15 @@ DELETE /api/event/{id}/{eventName}
 <https://github.com/jocopa3/PEWS-API>
 
 <https://github.com/railsbob/minecraft-wss>
+
+## Debugging against mcwss
+
+`tools/mcwss-reference` is a tiny server built on the unmodified
+[mcwss](https://github.com/Sandertv/mcwss) library (its own Go module). If a game can't connect to
+this project, run the reference server instead to tell game/tunnel/firewall problems apart from
+code problems:
+
+```bash
+cd tools/mcwss-reference && ADDRESS=:8099 go run .
+# in game: /connect ws://<host>/ws      (note: path is /ws, no id)
+```
