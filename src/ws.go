@@ -227,6 +227,20 @@ func (wss *WebSocketServer) Remove(id string) {
 	wss.connsMu.Unlock()
 }
 
+// Disconnect politely closes the websocket of a connection (the game then drops it).
+func (wss *WebSocketServer) Disconnect(id string) {
+	wss.connsMu.RLock()
+	conn, ok := wss.conns[id]
+	wss.connsMu.RUnlock()
+	if !ok {
+		return
+	}
+	_ = conn.ws.WriteControl(websocket.CloseMessage,
+		websocket.FormatCloseMessage(websocket.CloseNormalClosure, "script finished"),
+		time.Now().Add(time.Second))
+	_ = conn.ws.Close()
+}
+
 // SetPlayerName remembers the local (host) player name of a connection.
 func (wss *WebSocketServer) SetPlayerName(id, name string) {
 	wss.connsMu.Lock()

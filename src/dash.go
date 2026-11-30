@@ -117,7 +117,9 @@ func (d *Dashboard) start(id, code string) error {
 		}
 		d.mu.Unlock()
 		if ok {
-			d.logf("[%s] script finished", id)
+			d.logf("[%s] script finished, disconnecting", id)
+			time.Sleep(500 * time.Millisecond) // let the last commands run first
+			d.wss.Disconnect(id)
 		} else {
 			d.logf("[%s] script stopped", id)
 		}
