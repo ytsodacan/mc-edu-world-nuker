@@ -29,6 +29,9 @@ func main() {
 		log.Fatal(err)
 	}
 	wss.EncryptionMode = mode
+	// WS_HANDSHAKE=direct sends /enableencryption immediately instead of first asking for
+	// the player name (the opening the real game was captured accepting).
+	wss.DirectHandshake = os.Getenv("WS_HANDSHAKE") == "direct"
 	server := server.NewAPIServer(address, useUDS, wss)
 	ws := web.NewWebServer(wss, web.NewConfig())
 	server.Router = ws.ApplyRoutes(server.Router)

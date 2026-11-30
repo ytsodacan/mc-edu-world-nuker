@@ -64,6 +64,11 @@ type wsConn struct {
 	handshakeID uuid.UUID // requestId of the pending enableencryption command
 	stage       handshakeStage
 	mcwssFlow   bool // mimic mcwss' opening: minimal packets, getlocalplayername first
+	// plainEchoes is how many more plaintext replies that repeat the key reply (same
+	// requestId) may still follow the handshake. The game sends its public key twice in
+	// plaintext, first as ws:encrypt and then as commandResponse, before it starts
+	// encrypting, so the second must be dropped and never fed to the cipher.
+	plainEchoes int
 }
 
 // sendHandshakeCommand sends a plaintext command used during the handshake and returns its requestId.
@@ -158,6 +163,11 @@ type WebSocketServer struct {
 	// EncryptionMode picks the key-derivation flavour: wsencrypt.ModeStandard (default) or
 	// wsencrypt.ModeMCWSS, which mimics Sandertv/mcwss.
 	EncryptionMode wsencrypt.Mode
+	// DirectHandshake sends /enableencryption immediately, in the full packet shape. By
+	// default the server opens the way the real game was captured accepting it (and the
+	// way mcwss does): getlocalplayername first, then /enableencryption after the first
+	// reply, using minimal packets.
+	DirectHandshake bool
 
 	connsMu          sync.RWMutex
 	conns            map[string]*wsConn
@@ -292,7 +302,7 @@ func (wss *WebSocketServer) startEncryption(id string, conn *wsConn) error {
 		return err
 	}
 	conn.session = session
-	conn.mcwssFlow = wss.EncryptionMode == wsencrypt.ModeMCWSS
+	conn.mcwssFlow = !wss.DirectHandshake
 	if conn.mcwssFlow {
 		conn.stage = stageAwaitFirstPacket
 		log.Printf("[%s] handshake (mcwss flow): sending getlocalplayername first", id)
@@ -305,6 +315,9 @@ func (wss *WebSocketServer) startEncryption(id string, conn *wsConn) error {
 
 // completeHandshake checks whether msg is the client's answer to enableencryption and, if
 // so, finishes the key exchange. handled is false for messages that are not the answer.
+// The current game answers with messagePurpose "ws:encrypt" (older ones with
+// "commandResponse"); both carry the command's requestId and the key in body.publicKey,
+// so the purpose is deliberately not checked.
 func (wss *WebSocketServer) completeHandshake(conn *wsConn, msg []byte) (handled bool, err error) {
 	var resp struct {
 		Header struct {
@@ -323,6 +336,17 @@ func (wss *WebSocketServer) completeHandshake(conn *wsConn, msg []byte) (handled
 		return true, errors.New("client refused encryption: " + resp.Body.StatusMessage)
 	}
 	return true, conn.session.Complete(resp.Body.PublicKey)
+}
+
+// isHandshakeEcho reports whether msg is a plaintext message answering the pending
+// enableencryption request (same requestId), i.e. a repeat of the key reply.
+func isHandshakeEcho(msg []byte, id uuid.UUID) bool {
+	var p struct {
+		Header struct {
+			RequestId string `json:"requestId"`
+		} `json:"header"`
+	}
+	return json.Unmarshal(msg, &p) == nil && strings.EqualFold(p.Header.RequestId, id.String())
 }
 
 // WSHandler Handle a WebSocket connection
@@ -389,10 +413,19 @@ func (wss *WebSocketServer) WSHandler(w http.ResponseWriter, r *http.Request) {
 				}
 				if handled {
 					_ = ws.SetReadDeadline(time.Time{})
+					conn.plainEchoes = 3
 					log.Printf("[%s] Encryption enabled", id)
 					wss.announceConnect(id)
 				}
 				continue
+			}
+			if conn.plainEchoes > 0 {
+				if isHandshakeEcho(msg, conn.handshakeID) {
+					conn.plainEchoes--
+					log.Printf("[%s] handshake: ignoring plaintext repeat of the key reply", id)
+					continue
+				}
+				conn.plainEchoes = 0
 			}
 			// Encrypted payloads arrive as text or binary frames, depending on the sender.
 			msg, err = conn.session.Decrypt(msg)

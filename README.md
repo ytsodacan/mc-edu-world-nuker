@@ -99,3 +99,17 @@ code problems:
 cd tools/mcwss-reference && ADDRESS=:8099 go run .
 # in game: /connect ws://<host>/ws      (note: path is /ws, no id)
 ```
+
+
+## Encrypted websockets (Require Encrypted Websockets)
+
+Encryption is on by default and works with the game setting "Require Encrypted Websockets" turned on. The server
+opens the way the real game was captured accepting it: `getlocalplayername` first, then `/enableencryption`.
+
+| Variable | Effect |
+| --- | --- |
+| `DISABLE_WS_ENCRYPTION=true` | Never offer encryption, plain websockets only. |
+| `WS_HANDSHAKE=direct` | Send `/enableencryption` immediately instead of asking for the player name first. |
+| `WS_ENCRYPTION_MODE=mcwss` | Hash the ECDH secret without leading zero bytes, like mcwss (differs in ~1 of 256 handshakes). |
+
+`tools/wscapture` is a raw capture server that prints everything the game sends during the handshake.

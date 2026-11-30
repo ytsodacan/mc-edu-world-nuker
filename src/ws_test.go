@@ -25,9 +25,16 @@ func newTestServer(t *testing.T, encryption bool) (url string, got chan string) 
 
 func newTestServerMode(t *testing.T, encryption bool, mode wsencrypt.Mode) (url string, got chan string) {
 	t.Helper()
+	// The standard-mode tests exercise the direct opening; mcwss mode the captured one.
+	return newTestServerOpts(t, encryption, mode, mode == wsencrypt.ModeStandard)
+}
+
+func newTestServerOpts(t *testing.T, encryption bool, mode wsencrypt.Mode, direct bool) (url string, got chan string) {
+	t.Helper()
 	wss := NewWebSocketServer()
 	wss.EncryptionEnabled = encryption
 	wss.EncryptionMode = mode
+	wss.DirectHandshake = direct
 	got = make(chan string, 4)
 
 	wss.AddEventListener(events.WebSocketConnect, func(id string, _ []byte, _ map[string]interface{}, _ *events.EventPacket) {
@@ -277,5 +284,59 @@ func TestExplainReadError(t *testing.T) {
 	got := explainReadError(errors.New("websocket: bad close code 59907"))
 	if !strings.Contains(got, "1002") {
 		t.Fatalf("want little-endian hint with 1002, got %q", got)
+	}
+}
+
+// TestRealGameTranscript replays what the real game was captured doing (see tools/wscapture):
+// getlocalplayername is answered first, the key reply arrives as ws:encrypt, is repeated as a
+// plaintext commandResponse, and only then do binary encrypted frames follow.
+func TestRealGameTranscript(t *testing.T) {
+	url, got := newTestServerOpts(t, true, wsencrypt.ModeStandard, false)
+	d := websocket.Dialer{Subprotocols: []string{wsencrypt.Subprotocol}}
+	c, _, err := d.Dial(url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+
+	// 1. getlocalplayername first, answered like the game does.
+	_, raw, _ := c.ReadMessage()
+	id1, line := readCommandLine(t, raw)
+	if line != "/getlocalplayername" {
+		t.Fatalf("want getlocalplayername first, got %q", line)
+	}
+	resp1 := `{"body":{"localplayername":"Tester","statusCode":0,"statusMessage":"Tester"},"header":{"messagePurpose":"commandResponse","requestId":"` + id1 + `","version":17104896}}` + "\n"
+	c.WriteMessage(websocket.TextMessage, []byte(resp1))
+
+	// 2. enableencryption, answered with ws:encrypt, then a plaintext commandResponse repeat.
+	_, raw, _ = c.ReadMessage()
+	id2, line := readCommandLine(t, raw)
+	pub, salt, err := wsencrypt.ParseCommandLine(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, clientPub, err := wsencrypt.NewClientSession(pub, salt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := `"body":{"publicKey":"` + clientPub + `"},"header":{"messagePurpose":"%s","requestId":"` + id2 + `","version":17104896}}` + "\n"
+	c.WriteMessage(websocket.TextMessage, []byte(`{`+strings.Replace(key, "%s", "ws:encrypt", 1)))
+	c.WriteMessage(websocket.TextMessage, []byte(`{`+strings.Replace(key, "%s", "commandResponse", 1)))
+
+	// 3. The game's first encrypted frame is its own statusCode reply, sent as a BINARY frame.
+	status, _ := session.Encrypt([]byte(`{"body":{"statusCode":0},"header":{"messagePurpose":"commandResponse","requestId":"` + id2 + `","version":17104896}}`))
+	c.WriteMessage(websocket.BinaryMessage, status)
+
+	// 4. An encrypted event must still reach its listener intact: the stream was not desynced.
+	ev, _ := session.Encrypt([]byte(playerMessage))
+	c.WriteMessage(websocket.BinaryMessage, ev)
+	select {
+	case m := <-got:
+		if m != playerMessage {
+			t.Fatalf("event arrived mangled: %q", m)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("encrypted event never reached the server after the real-game handshake")
 	}
 }
