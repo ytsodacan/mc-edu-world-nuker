@@ -105,8 +105,10 @@ func (d *Dashboard) start(id, code string) error {
 	d.runs[id] = cancel
 	d.mu.Unlock()
 	go func() {
+		d.waitForName(ctx, id)
 		ok := runScript(ctx, prog,
 			func(line string) bool {
+				line = d.expand(id, line)
 				return d.wss.Connected(id) && d.wss.SendPacket(id, commands.NewCommandPacket(line)) == nil
 			})
 		d.mu.Lock()
@@ -123,6 +125,31 @@ func (d *Dashboard) start(id, code string) error {
 	return nil
 }
 
+// waitForName makes sure the host's player name is known (plain connections do not
+// reveal it during a handshake, so ask for it) and waits up to 2 seconds for the reply.
+func (d *Dashboard) waitForName(ctx context.Context, id string) {
+	if d.wss.PlayerName(id) != "" {
+		return
+	}
+	d.wss.SendPacket(id, commands.NewCommandPacket("getlocalplayername"))
+	for i := 0; i < 40 && d.wss.PlayerName(id) == "" && ctx.Err() == nil; i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// expand fills in the host variables of a script line:
+//
+//	{player}  the host's player name
+//	@host     selector for the host only: @a[name="Name"]  (falls back to @s)
+func (d *Dashboard) expand(id, line string) string {
+	name := d.wss.PlayerName(id)
+	if name == "" {
+		return strings.ReplaceAll(line, "@host", "@s")
+	}
+	line = strings.ReplaceAll(line, "{player}", name)
+	return strings.ReplaceAll(line, "@host", `@a[name="`+name+`"]`)
+}
+
 // ---------------------------------------------------------------- script language
 //
 //	say hello            any other line is sent as a command
@@ -130,6 +157,7 @@ func (d *Dashboard) start(id, code string) error {
 //	repeat 10 [as n]     run the block 10 times; {n} (default {i}) is the 1-based counter
 //	forever              repeat until stopped or disconnected
 //	end                  closes repeat/forever;  # starts a comment
+//	{player}, @host      the host's player name / a selector for only the host
 
 type node struct {
 	kind string // cmd, wait, repeat, forever

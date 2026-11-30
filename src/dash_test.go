@@ -32,3 +32,18 @@ func TestForeverStops(t *testing.T) {
 		t.Fatalf("forever should run then be stopped (n=%d)", n)
 	}
 }
+
+func TestHostExpand(t *testing.T) {
+	wss := NewWebSocketServer()
+	d := NewDashboard(wss)
+	if got := d.expand("x", "kill @host"); got != "kill @s" {
+		t.Fatalf("fallback: %q", got)
+	}
+	wss.SetPlayerName("x", "Sebastian R")
+	if got := d.expand("x", `tp @host ~ ~10 ~; say hi {player}`); got != `tp @a[name="Sebastian R"] ~ ~10 ~; say hi Sebastian R` {
+		t.Fatalf("expand: %q", got)
+	}
+	if extractPlayerName([]byte(`{"body":{"localplayername":"Bob","statusCode":0}}`)) != "Bob" {
+		t.Fatal("extract")
+	}
+}

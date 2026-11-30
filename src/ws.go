@@ -171,6 +171,7 @@ type WebSocketServer struct {
 
 	connsMu          sync.RWMutex
 	conns            map[string]*wsConn
+	names            map[string]string // connection id -> local player name (host)
 	commands         map[uuid.UUID]commands.CommandName
 	commandListeners map[commands.CommandName][]CommandCallback
 	eventListeners   map[events.EventName][]EventCallback
@@ -181,6 +182,7 @@ func NewWebSocketServer() *WebSocketServer {
 	return &WebSocketServer{
 		EncryptionEnabled: true,
 		conns:             make(map[string]*wsConn),
+		names:             make(map[string]string),
 		commands:          make(map[uuid.UUID]commands.CommandName),
 		commandListeners:  make(map[commands.CommandName][]CommandCallback),
 		eventListeners:    make(map[events.EventName][]EventCallback),
@@ -221,7 +223,35 @@ func (wss *WebSocketServer) announceConnect(id string) {
 func (wss *WebSocketServer) Remove(id string) {
 	wss.connsMu.Lock()
 	delete(wss.conns, id)
+	delete(wss.names, id)
 	wss.connsMu.Unlock()
+}
+
+// SetPlayerName remembers the local (host) player name of a connection.
+func (wss *WebSocketServer) SetPlayerName(id, name string) {
+	wss.connsMu.Lock()
+	wss.names[id] = name
+	wss.connsMu.Unlock()
+}
+
+// PlayerName returns the local player name of a connection ("" if not known yet).
+func (wss *WebSocketServer) PlayerName(id string) string {
+	wss.connsMu.RLock()
+	defer wss.connsMu.RUnlock()
+	return wss.names[id]
+}
+
+// extractPlayerName pulls body.localplayername out of a getlocalplayername reply.
+func extractPlayerName(msg []byte) string {
+	var p struct {
+		Body struct {
+			Name string `json:"localplayername"`
+		} `json:"body"`
+	}
+	if json.Unmarshal(msg, &p) != nil {
+		return ""
+	}
+	return p.Body.Name
 }
 
 // Send a message to a connection (encrypting it if the connection is encrypted)
@@ -398,6 +428,10 @@ func (wss *WebSocketServer) WSHandler(w http.ResponseWriter, r *http.Request) {
 		if conn.session != nil {
 			if !conn.session.Ready() {
 				log.Printf("[%s] handshake: client sent %s", id, preview(msg))
+				if n := extractPlayerName(msg); n != "" {
+					wss.SetPlayerName(id, n)
+					log.Printf("[%s] host player: %s", id, n)
+				}
 				if conn.stage == stageAwaitFirstPacket {
 					if err := conn.sendEnableEncryption(); err != nil {
 						log.Printf("[%s] Failed to send enableencryption: %s", id, err.Error())
@@ -442,6 +476,9 @@ func (wss *WebSocketServer) WSHandler(w http.ResponseWriter, r *http.Request) {
 
 // HandlePacket Handle a packet
 func (wss *WebSocketServer) HandlePacket(id string, msg []byte) {
+	if n := extractPlayerName(msg); n != "" {
+		wss.SetPlayerName(id, n)
+	}
 	packetJSON := make(map[string]interface{})
 	err := json.Unmarshal(msg, &packetJSON)
 	if err != nil {
