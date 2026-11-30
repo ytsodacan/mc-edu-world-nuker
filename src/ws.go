@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +30,30 @@ type PacketCallback func(id string, msg []byte, packetJSON map[string]interface{
 type CommandCallback func(id string, msg []byte, packetJSON map[string]interface{}, command *commands.CommandResponse)
 type EventCallback func(id string, msg []byte, packetJSON map[string]interface{}, event *events.EventPacket)
 
+// handshakeStage tracks how far the encryption handshake of a connection has got.
+type handshakeStage int
+
+const (
+	// stageAwaitKey: the enableencryption command was sent, waiting for the client's public key.
+	stageAwaitKey handshakeStage = iota
+	// stageAwaitFirstPacket (mcwss flow only): getlocalplayername was sent, and
+	// enableencryption goes out once the client sends its first packet.
+	stageAwaitFirstPacket
+)
+
+// minimalCommand is the command packet shape mcwss sends: no messageType and no origin.
+type minimalCommand struct {
+	Header struct {
+		RequestId      string `json:"requestId"`
+		MessagePurpose string `json:"messagePurpose"`
+		Version        int    `json:"version"`
+	} `json:"header"`
+	Body struct {
+		CommandLine string `json:"commandLine"`
+		Version     int    `json:"version"`
+	} `json:"body"`
+}
+
 // wsConn wraps a websocket connection together with its (optional) encryption state.
 type wsConn struct {
 	ws      *websocket.Conn
@@ -36,6 +62,66 @@ type wsConn struct {
 	// session is non-nil when the client negotiated com.microsoft.minecraft.wsencrypt.
 	session     *wsencrypt.Session
 	handshakeID uuid.UUID // requestId of the pending enableencryption command
+	stage       handshakeStage
+	mcwssFlow   bool // mimic mcwss' opening: minimal packets, getlocalplayername first
+}
+
+// sendHandshakeCommand sends a plaintext command used during the handshake and returns its requestId.
+func (c *wsConn) sendHandshakeCommand(line string) (uuid.UUID, error) {
+	var msg []byte
+	var err error
+	var reqID uuid.UUID
+	if c.mcwssFlow {
+		reqID = uuid.New()
+		var cmd minimalCommand
+		cmd.Header.RequestId = reqID.String()
+		cmd.Header.MessagePurpose = string(protocol.CommandRequestType)
+		cmd.Header.Version = 1
+		cmd.Body.CommandLine = line
+		cmd.Body.Version = 1
+		msg, err = json.Marshal(cmd)
+	} else {
+		packet := commands.NewCommandPacket(line)
+		reqID = packet.Header.RequestId
+		msg, err = json.Marshal(packet)
+	}
+	if err != nil {
+		return reqID, err
+	}
+	return reqID, c.writePlain(msg)
+}
+
+// sendEnableEncryption sends the plaintext /enableencryption command and starts waiting for the key.
+func (c *wsConn) sendEnableEncryption() error {
+	line, err := c.session.CommandLine()
+	if err != nil {
+		return err
+	}
+	c.stage = stageAwaitKey
+	c.handshakeID, err = c.sendHandshakeCommand(line)
+	return err
+}
+
+var badCloseCode = regexp.MustCompile(`bad close code (\d+)`)
+
+// explainReadError adds a hint to errors where the client closed with a mangled code. The game
+// writes close codes in little-endian, so e.g. 59907 (0xEA03) really is 1002 (protocol error).
+func explainReadError(err error) string {
+	if m := badCloseCode.FindStringSubmatch(err.Error()); m != nil {
+		if n, e := strconv.Atoi(m[1]); e == nil {
+			return err.Error() + " (client sent close code " + strconv.Itoa(int(uint16(n)>>8|uint16(n)<<8)) + " in little-endian)"
+		}
+	}
+	return err.Error()
+}
+
+// preview renders a message for logging, truncated.
+func preview(msg []byte) string {
+	const max = 300
+	if len(msg) > max {
+		return strconv.Quote(string(msg[:max])) + "..."
+	}
+	return strconv.Quote(string(msg))
 }
 
 // writePlain sends a text frame without any encryption.
@@ -196,25 +282,25 @@ func (wss *WebSocketServer) HandleEvent(id string, msg []byte, packetJSON map[st
 	}
 }
 
-// startEncryption begins the com.microsoft.minecraft.wsencrypt handshake by sending the
-// plaintext enableencryption command. The reply is handled by completeHandshake.
-func (wss *WebSocketServer) startEncryption(conn *wsConn) error {
+// startEncryption begins the com.microsoft.minecraft.wsencrypt handshake. By default it
+// sends the plaintext enableencryption command right away. In mcwss mode it first sends
+// getlocalplayername, like mcwss does, and sends enableencryption after the first reply.
+// The key reply is handled by completeHandshake.
+func (wss *WebSocketServer) startEncryption(id string, conn *wsConn) error {
 	session, err := wsencrypt.NewSessionWithMode(wss.EncryptionMode)
 	if err != nil {
 		return err
 	}
-	line, err := session.CommandLine()
-	if err != nil {
-		return err
-	}
-	packet := commands.NewCommandPacket(line)
-	msg, err := json.Marshal(packet)
-	if err != nil {
-		return err
-	}
 	conn.session = session
-	conn.handshakeID = packet.Header.RequestId
-	return conn.writePlain(msg)
+	conn.mcwssFlow = wss.EncryptionMode == wsencrypt.ModeMCWSS
+	if conn.mcwssFlow {
+		conn.stage = stageAwaitFirstPacket
+		log.Printf("[%s] handshake (mcwss flow): sending getlocalplayername first", id)
+		_, err = conn.sendHandshakeCommand("/getlocalplayername")
+		return err
+	}
+	log.Printf("[%s] handshake: sending enableencryption", id)
+	return conn.sendEnableEncryption()
 }
 
 // completeHandshake checks whether msg is the client's answer to enableencryption and, if
@@ -268,7 +354,7 @@ func (wss *WebSocketServer) WSHandler(w http.ResponseWriter, r *http.Request) {
 	conn := &wsConn{ws: ws}
 	if ws.Subprotocol() == wsencrypt.Subprotocol {
 		log.Printf("[%s] Client requested encrypted websocket, starting handshake", id)
-		if err := wss.startEncryption(conn); err != nil {
+		if err := wss.startEncryption(id, conn); err != nil {
 			log.Printf("[%s] Failed to start encryption: %s", id, err.Error())
 			return
 		}
@@ -281,12 +367,21 @@ func (wss *WebSocketServer) WSHandler(w http.ResponseWriter, r *http.Request) {
 	for {
 		msgType, msg, err := ws.ReadMessage()
 		if err != nil {
-			log.Println(err.Error())
+			log.Printf("[%s] %s", id, explainReadError(err))
 			return
 		}
 
 		if conn.session != nil {
 			if !conn.session.Ready() {
+				log.Printf("[%s] handshake: client sent %s", id, preview(msg))
+				if conn.stage == stageAwaitFirstPacket {
+					if err := conn.sendEnableEncryption(); err != nil {
+						log.Printf("[%s] Failed to send enableencryption: %s", id, err.Error())
+						return
+					}
+					log.Printf("[%s] handshake (mcwss flow): sent enableencryption", id)
+					continue
+				}
 				handled, err := wss.completeHandshake(conn, msg)
 				if err != nil {
 					log.Printf("[%s] Encryption handshake failed: %s", id, err.Error())

@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,8 +20,14 @@ import (
 // command (like web.go does) and which reports received PlayerMessage events.
 func newTestServer(t *testing.T, encryption bool) (url string, got chan string) {
 	t.Helper()
+	return newTestServerMode(t, encryption, wsencrypt.ModeStandard)
+}
+
+func newTestServerMode(t *testing.T, encryption bool, mode wsencrypt.Mode) (url string, got chan string) {
+	t.Helper()
 	wss := NewWebSocketServer()
 	wss.EncryptionEnabled = encryption
+	wss.EncryptionMode = mode
 	got = make(chan string, 4)
 
 	wss.AddEventListener(events.WebSocketConnect, func(id string, _ []byte, _ map[string]interface{}, _ *events.EventPacket) {
@@ -192,5 +199,83 @@ func TestClientRefusingEncryptionIsDropped(t *testing.T) {
 	c.WriteMessage(websocket.TextMessage, reply)
 	if _, _, err := c.ReadMessage(); err == nil {
 		t.Fatal("server should close the connection when the client refuses encryption")
+	}
+}
+
+func TestMCWSSFlow(t *testing.T) {
+	url, got := newTestServerMode(t, true, wsencrypt.ModeMCWSS)
+	d := websocket.Dialer{Subprotocols: []string{wsencrypt.Subprotocol}}
+	c, _, err := d.Dial(url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+
+	// 1. First frame is a minimal getlocalplayername command, NOT enableencryption.
+	_, raw, err := c.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, cmd := readCommandLine(t, raw); cmd != "/getlocalplayername" {
+		t.Fatalf("mcwss flow must start with getlocalplayername, got %q", raw)
+	}
+	if strings.Contains(string(raw), "origin") || strings.Contains(string(raw), "messageType") {
+		t.Fatalf("mcwss flow must use the minimal packet shape: %s", raw)
+	}
+
+	// 2. Client answers; only then does the server send enableencryption.
+	reply := `{"header":{"requestId":"x","messagePurpose":"commandResponse","version":1},"body":{"localplayername":"Steve","statusCode":0,"statusMessage":"Steve"}}`
+	if err := c.WriteMessage(websocket.TextMessage, []byte(reply)); err != nil {
+		t.Fatal(err)
+	}
+	_, raw, err = c.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqID, line := readCommandLine(t, raw)
+	pub, salt, err := wsencrypt.ParseCommandLine(line)
+	if err != nil {
+		t.Fatalf("expected enableencryption after first reply, got %q", raw)
+	}
+	if strings.Contains(string(raw), "origin") {
+		t.Fatalf("enableencryption must be a minimal packet too: %s", raw)
+	}
+
+	// 3. Key exchange in mcwss mode, then an encrypted round trip.
+	session, clientPub, err := wsencrypt.NewClientSessionWithMode(pub, salt, wsencrypt.ModeMCWSS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyReply, _ := json.Marshal(map[string]interface{}{
+		"header": map[string]interface{}{"requestId": reqID, "messagePurpose": "commandResponse", "version": 1},
+		"body":   map[string]interface{}{"publicKey": clientPub, "statusCode": 0},
+	})
+	c.WriteMessage(websocket.TextMessage, keyReply)
+
+	_, raw, err = c.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, _ := session.Decrypt(raw)
+	if _, cmd := readCommandLine(t, plain); cmd != "say hi" {
+		t.Fatalf("want decrypted %q, got %q", "say hi", plain)
+	}
+	enc, _ := session.Encrypt([]byte(playerMessage))
+	c.WriteMessage(websocket.TextMessage, enc)
+	select {
+	case m := <-got:
+		if m != playerMessage {
+			t.Fatalf("event mangled: %q", m)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("event never reached listener")
+	}
+}
+
+func TestExplainReadError(t *testing.T) {
+	got := explainReadError(errors.New("websocket: bad close code 59907"))
+	if !strings.Contains(got, "1002") {
+		t.Fatalf("want little-endian hint with 1002, got %q", got)
 	}
 }

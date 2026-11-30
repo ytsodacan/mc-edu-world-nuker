@@ -17,9 +17,11 @@ encrypts/decrypts everything after that. Clients that don't ask for encryption k
 websockets, so nothing changes for existing setups. The implementation lives in
 `src/protocol/wsencrypt`.
 
-Set `WS_ENCRYPTION_MODE=mcwss` to derive keys exactly like [mcwss](https://github.com/Sandertv/mcwss)
-(the ECDH shared secret is hashed without leading zero bytes; the default `standard` mode hashes
-the full 48 bytes). The two only differ in ~1 of 256 handshakes.
+Set `WS_ENCRYPTION_MODE=mcwss` to copy how [mcwss](https://github.com/Sandertv/mcwss) does it, which
+is known to work with the game: it opens with a minimal `getlocalplayername` command and only sends
+`/enableencryption` after the client's first reply (minimal packets, no `origin`/`messageType`), and
+it hashes the ECDH secret without leading zero bytes. The default `standard` mode sends
+`/enableencryption` immediately and hashes the full 48-byte secret.
 
 Set `DISABLE_WS_ENCRYPTION=true` to never offer the subprotocol (e.g. if you hit a client that
 misbehaves and want the old behaviour).
