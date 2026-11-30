@@ -486,3 +486,22 @@ func (wss *WebSocketServer) HandlePacket(id string, msg []byte) {
 		log.Println(string(msg))
 	}
 }
+
+// Connected reports whether a connection with this id is currently registered.
+func (wss *WebSocketServer) Connected(id string) bool {
+	wss.connsMu.RLock()
+	defer wss.connsMu.RUnlock()
+	_, ok := wss.conns[id]
+	return ok
+}
+
+// ConnIDs lists the ids of all registered connections.
+func (wss *WebSocketServer) ConnIDs() []string {
+	wss.connsMu.RLock()
+	defer wss.connsMu.RUnlock()
+	ids := make([]string, 0, len(wss.conns))
+	for id := range wss.conns {
+		ids = append(ids, id)
+	}
+	return ids
+}

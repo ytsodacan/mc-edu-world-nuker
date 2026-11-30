@@ -1,0 +1,53 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MCBE Dashboard</title>
+<style>
+:root{--bg:#0f1115;--card:#181b22;--bd:#2a2f3a;--tx:#e6e8ee;--mu:#8b93a7;--ac:#4ade80;--rd:#f87171}
+@media(prefers-color-scheme:light){:root{--bg:#f4f5f8;--card:#fff;--bd:#d8dce5;--tx:#1b1f2a;--mu:#5d667a;--ac:#16a34a;--rd:#dc2626}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:14px system-ui,sans-serif;padding:16px;max-width:1100px;margin:auto}
+h1{font-size:18px;margin:0 0 12px}h2{font-size:13px;color:var(--mu);text-transform:uppercase;letter-spacing:.05em;margin:0 0 8px}
+.g{display:grid;grid-template-columns:1fr 2fr;gap:12px}@media(max-width:760px){.g{grid-template-columns:1fr}}
+.c{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:12px;margin-bottom:12px}
+input,select,textarea,button{font:inherit;color:var(--tx);background:var(--bg);border:1px solid var(--bd);border-radius:6px;padding:6px 8px}
+button{cursor:pointer}button.p{background:var(--ac);color:#000;border:0}button.d{color:var(--rd)}
+textarea{width:100%;height:230px;font-family:ui-monospace,monospace;resize:vertical}
+.row{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0;align-items:center}.row input{flex:1;min-width:90px}
+.it{display:flex;justify-content:space-between;align-items:center;padding:5px 8px;border:1px solid var(--bd);border-radius:6px;margin:4px 0;cursor:pointer}
+.it.sel{border-color:var(--ac)}.dot{color:var(--ac)}.mu{color:var(--mu)}
+#log{height:170px;overflow:auto;font:12px ui-monospace,monospace;white-space:pre-wrap}
+</style></head><body>
+<h1>MCBE Dashboard</h1>
+<div class="g"><div>
+ <div class="c"><h2>Connections</h2><div id="conns" class="mu">none yet</div>
+  <div class="row"><input id="cmd" placeholder="/say hello"><button class="p" onclick="send()">Send</button></div>
+  <div class="row"><button class="d" onclick="stop()">Stop running script</button></div></div>
+ <div class="c"><h2>Scripts</h2><div id="scripts"></div></div>
+</div><div>
+ <div class="c"><h2>Script editor</h2>
+  <div class="row"><input id="name" placeholder="name (e.g. nuke)"><input id="bind" placeholder="auto-run when id connects (e.g. nuke)"></div>
+  <textarea id="code" spellcheck="false">say starting
+repeat 5 as n
+  say wave {n}
+  wait 1
+end</textarea>
+  <div class="row"><button class="p" onclick="save()">Save</button><button onclick="runIt()">Run on selected connection</button><span id="msg" class="mu"></span></div>
+  <div class="mu">Lines are commands. <b>wait 1.5</b> pauses, <b>repeat N [as n]</b> … <b>end</b> loops ({n} is the counter), <b>forever</b> … <b>end</b> loops until stopped. # = comment.</div></div>
+ <div class="c"><h2>Log</h2><div id="log"></div></div>
+</div></div>
+<script>
+let sel=null,S={conns:[],scripts:[],running:[],log:[]};
+const $=i=>document.getElementById(i),esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const api=(p,m,b)=>fetch('/dash/api/'+p,{method:m||'GET',headers:{'Content-Type':'application/json'},body:b?JSON.stringify(b):undefined}).then(r=>r.json());
+const say=t=>$('msg').textContent=t;
+async function poll(){try{S=await api('state');if(!S.conns.includes(sel))sel=S.conns[0]||null;draw()}catch(e){}}
+function draw(){
+ $('conns').innerHTML=S.conns.length?S.conns.map(c=>`<div class="it ${c===sel?'sel':''}" onclick="sel='${esc(c)}';draw()"><span><span class="dot">●</span> ${esc(c)}</span><span class="mu">${S.running.includes(c)?'running…':''}</span></div>`).join(''):'<span class="mu">none yet. In game: /connect ws://host/ws/&lt;id&gt;</span>';
+ $('scripts').innerHTML=S.scripts.map(s=>`<div class="it" onclick='load(${JSON.stringify(s.name)})'><span>${esc(s.name)}</span><span class="mu">${s.bind?'auto: '+esc(s.bind):''}</span></div>`).join('')||'<span class="mu">no saved scripts</span>';
+ const l=$('log'),b=l.scrollTop+l.clientHeight>=l.scrollHeight-8;l.textContent=S.log.join('\n');if(b)l.scrollTop=l.scrollHeight}
+function load(n){const s=S.scripts.find(x=>x.name===n);$('name').value=s.name;$('bind').value=s.bind;$('code').value=s.code}
+async function save(){const r=await api('scripts','POST',{name:$('name').value.trim(),bind:$('bind').value.trim(),code:$('code').value});say(r.error||'saved');poll()}
+async function runIt(){const r=await api('run','POST',{id:sel,code:$('code').value});say(r.error||'started');poll()}
+async function stop(){await api('stop','POST',{id:sel});poll()}
+async function send(){if(!$('cmd').value)return;const r=await api('cmd','POST',{id:sel,cmd:$('cmd').value});say(r.error||'sent');$('cmd').value='';poll()}
+$('cmd').addEventListener('keydown',e=>{if(e.key==='Enter')send()});
+poll();setInterval(poll,1500);
+</script></body></html>

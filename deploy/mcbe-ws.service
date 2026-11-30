@@ -1,0 +1,15 @@
+[Unit]
+Description=Minecraft BE websocket API
+After=network.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/minecraft-be-websocket-api-wsencrypt
+Environment=ADDRESS=127.0.0.1:8099
+Environment=FRONT_ADDRESS=:80
+ExecStart=/home/ubuntu/minecraft-be-websocket-api-wsencrypt/mcbe-ws
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
