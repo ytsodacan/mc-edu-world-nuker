@@ -8,9 +8,21 @@ This API is a wrapper for Minecraft Bedrock Edition's (and Minecraft Education E
 
 The websocket connects through your client, and the program will share your in-game permissions. This means that you can't use this API to send commands in a game that you're not an admin in.
 
-## Important
+## Encrypted websockets
 
-You need to disable encrypted web sockets for this to work. There's no way in hell that I'm actually going to implement the monstrosity that is `com.microsoft.minecraft.wsencrypt`. You can find this setting under `Settings` -> `General` -> `Require Encrypted Websockets`.
+`Settings` -> `General` -> `Require Encrypted Websockets` works. When the game offers the
+`com.microsoft.minecraft.wsencrypt` subprotocol, the server accepts it, runs the key exchange
+(`/enableencryption` with an ECDH P-384 key and a salt, then AES-256-CFB8) and transparently
+encrypts/decrypts everything after that. Clients that don't ask for encryption keep using plain
+websockets, so nothing changes for existing setups. The implementation lives in
+`src/protocol/wsencrypt`.
+
+Set `WS_ENCRYPTION_MODE=mcwss` to derive keys exactly like [mcwss](https://github.com/Sandertv/mcwss)
+(the ECDH shared secret is hashed without leading zero bytes; the default `standard` mode hashes
+the full 48 bytes). The two only differ in ~1 of 256 handshakes.
+
+Set `DISABLE_WS_ENCRYPTION=true` to never offer the subprotocol (e.g. if you hit a client that
+misbehaves and want the old behaviour).
 
 ## Usage
 

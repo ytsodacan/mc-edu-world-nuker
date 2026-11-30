@@ -6,6 +6,7 @@ import (
 
 	server "github.com/p0t4t0sandwich/minecraft-be-websocket-api/src"
 	"github.com/p0t4t0sandwich/minecraft-be-websocket-api/src/protocol/events"
+	"github.com/p0t4t0sandwich/minecraft-be-websocket-api/src/protocol/wsencrypt"
 	"github.com/p0t4t0sandwich/minecraft-be-websocket-api/web"
 )
 
@@ -19,6 +20,15 @@ func main() {
 	}
 
 	wss := server.NewWebSocketServer()
+	// Encrypted websockets (com.microsoft.minecraft.wsencrypt) are on by default. Set
+	// DISABLE_WS_ENCRYPTION=true to never offer them and only speak plain websockets.
+	wss.EncryptionEnabled = os.Getenv("DISABLE_WS_ENCRYPTION") != "true"
+	// WS_ENCRYPTION_MODE=mcwss derives keys the way Sandertv/mcwss does (see wsencrypt.ModeMCWSS).
+	mode, err := wsencrypt.ParseMode(os.Getenv("WS_ENCRYPTION_MODE"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	wss.EncryptionMode = mode
 	server := server.NewAPIServer(address, useUDS, wss)
 	ws := web.NewWebServer(wss, web.NewConfig())
 	server.Router = ws.ApplyRoutes(server.Router)
