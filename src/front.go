@@ -22,9 +22,6 @@ func NewFrontHandler(wss *WebSocketServer, acmeRoot string) http.Handler {
 			host = h
 		}
 		target := "https://" + host + r.URL.RequestURI()
-		if r.URL.Path == "/" {
-			target = "https://" + host + "/dash/"
-		}
 		http.Redirect(w, r, strings.TrimSpace(target), http.StatusMovedPermanently)
 	})
 	return middleware.RequestLoggerMiddleware(mux)
